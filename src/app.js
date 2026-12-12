@@ -67,7 +67,7 @@ export function createApp({ config, store, sync, publicDir, version = '1.0.0', e
 
   // Mutations: one transaction including the idempotency record, so a retried
   // request with the same Idempotency-Key returns the first result, never a duplicate.
-  const cmd = (fn, status = 200) => (req, res) => {
+  const cmd = (fn, status = 200) => async (req, res) => {
     const key = req.get('Idempotency-Key');
     if (key && !KEY_RE.test(key)) throw bad('Bad Idempotency-Key');
     const id = key ? `${req.user ? req.user.id : 'anon'}:${key}` : null;
@@ -84,8 +84,15 @@ export function createApp({ config, store, sync, publicDir, version = '1.0.0', e
       }
       return out;
     });
+    if (config.waitForGoogle) await waitForGoogle();
     res.status(status).json(body);
   };
+  // Cloud Run: reply only after the change is in the Sheet (and gate files in Drive), max ~10 s.
+  // If Google is slow or down, the change is still saved here and retried in the background.
+  const waitForGoogle = () => Promise.race([
+    Promise.all([sync.flush(10000), evidence ? evidence.kick() : null]).catch(() => {}),
+    new Promise((r) => setTimeout(r, 10500)),
+  ]);
 
   // ---------- public ----------
   app.get('/api/health', (req, res) => {

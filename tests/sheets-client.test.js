@@ -54,3 +54,20 @@ test('Google errors: 429/5xx are retryable, 403 is not', async () => {
     await assert.rejects(c.get('Journal!A1'), (e) => e.retryable === retry && e.status === status);
   }
 });
+
+test('Cloud Run (no key file): token comes from the metadata server with the Sheets scope', async () => {
+  const calls = [];
+  const fetchImpl = async (url, opts) => {
+    calls.push({ url, headers: opts.headers || {} });
+    if (url.startsWith('http://metadata.google.internal/')) return new Response(JSON.stringify({ access_token: 'meta-tok', expires_in: 3599 }), { status: 200 });
+    return new Response('{"properties":{"title":"BALSONS Store"},"sheets":[]}', { status: 200 });
+  };
+  const c = makeSheetsClient({ serviceAccount: { client_email: 'balsons-store@p.iam.gserviceaccount.com', metadata: true }, sheetId: 'S1', fetchImpl });
+  await c.tabs(); await c.tabs();
+  assert.equal(calls.filter((x) => x.url.includes('metadata')).length, 1, 'token reused');
+  assert.equal(calls[0].url, 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token?scopes=' + encodeURIComponent('https://www.googleapis.com/auth/spreadsheets'));
+  assert.equal(calls[0].headers['Metadata-Flavor'], 'Google');
+  assert.equal(calls[1].headers.Authorization, 'Bearer meta-tok');
+  assert.ok(!calls.some((x) => x.url.includes('oauth2.googleapis.com')), 'no key-based sign-in');
+  assert.equal(c.serviceEmail, 'balsons-store@p.iam.gserviceaccount.com');
+});

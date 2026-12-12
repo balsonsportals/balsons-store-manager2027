@@ -140,3 +140,27 @@ test('local database ahead of an empty sheet: everything is pushed (first connec
   await s.start();
   assert.equal(sheets._tabs.get('Journal').length - 1, ctx.store.maxSeq());
 });
+
+test('CLOUD RUN mode: "Saved" is only answered after the change is in the Sheet', async () => {
+  const { createApp } = await import('../src/app.js');
+  const ctx = freshStore();
+  const sheets = makeFakeSheets();
+  const slowAppend = sheets.append;
+  sheets.append = async (...a) => { await new Promise((r) => setTimeout(r, 300)); return slowAppend(...a); }; // a slow Google
+  const sync = makeSync({ store: ctx.store, client: sheets, mirrorTabs: false, log: quiet });
+  await sync.start();
+  const app = createApp({ config: { sheetsEnabled: true, waitForGoogle: true, sessionHours: 12 }, store: ctx.store, sync, publicDir: new URL('../public', import.meta.url).pathname });
+  const s = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const base = `http://127.0.0.1:${s.address().port}`;
+  const H = { 'Content-Type': 'application/json', 'X-Requested-With': 'bsm' };
+  try {
+    const login = await fetch(base + '/api/login', { method: 'POST', headers: H, body: JSON.stringify({ username: 'keeper1', password: 'Strong-pass-3' }) });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    await sync.flush(); // the login itself is a change
+    const r = await fetch(base + '/api/items', { method: 'POST', headers: { ...H, cookie }, body: JSON.stringify({ name: 'Wire rope 16mm', uom: 'MTR', category: 'LF', openingQty: 100 }) });
+    assert.equal(r.status, 201);
+    assert.equal(ctx.store.pendingCount(), 0, 'nothing left waiting when the reply arrives');
+    const journal = sheets._tabs.get('Journal').slice(1).map((row) => row[3]);
+    assert.ok(journal.includes('items') && journal.includes('ledger'), 'item and opening stock are in the sheet');
+  } finally { s.close(); sync.stop(); }
+});

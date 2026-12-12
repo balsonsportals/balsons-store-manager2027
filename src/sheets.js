@@ -7,6 +7,10 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 
+// On Google Cloud Run the server signs in as its own service identity (no key file):
+// https://cloud.google.com/run/docs/securing/service-identity
+export const METADATA = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default';
+
 const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
 
 // Authenticated JSON calls to Google APIs with a service-account token for `scope`.
@@ -17,6 +21,12 @@ export function makeGoogleCaller({ serviceAccount, scope, fetchImpl = globalThis
 
   async function accessToken() {
     if (token && Date.now() < tokenExp - 60000) return token;
+    if (serviceAccount.metadata) {
+      const res = await call(`${METADATA}/token?scopes=${encodeURIComponent(scope)}`, { method: 'GET', headers: { 'Metadata-Flavor': 'Google' } }, false);
+      token = res.access_token;
+      tokenExp = Date.now() + (res.expires_in || 3600) * 1000;
+      return token;
+    }
     const now = Math.floor(Date.now() / 1000);
     const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
     const claims = b64url(JSON.stringify({ iss: serviceAccount.client_email, scope, aud: TOKEN_URL, iat: now, exp: now + 3600 }));

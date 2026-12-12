@@ -1,6 +1,6 @@
 // BALSONS Store Manager 2027 — entry point.
 // Local:  npm start  -> http://localhost:3000
-// Cloud:  set PORT, GOOGLE_SHEET_ID, GOOGLE_SERVICE_ACCOUNT_JSON (see README).
+// Cloud:  see docs/DEPLOY-CLOUD-RUN.md (Google Cloud Run, deployed from GitHub).
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './src/config.js';
@@ -11,11 +11,18 @@ import { createApp } from './src/app.js';
 import { createUser } from './src/auth.js';
 import { makeDriveClient, makeEvidenceUploader } from './src/drive.js';
 import fs from 'node:fs';
+import { METADATA } from './src/sheets.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const config = loadConfig(root);
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const store = openDb(path.join(config.dataDir, 'store.db'));
+
+// Cloud Run without a key file: use the server's own Google identity.
+if (!config.serviceAccount && config.onCloudRun && (config.sheetsEnabled || config.driveFolderId)) {
+  const email = await fetch(`${METADATA}/email`, { headers: { 'Metadata-Flavor': 'Google' } }).then((r) => r.text()).catch(() => '');
+  config.serviceAccount = { client_email: email.trim(), metadata: true };
+}
 
 let broadcast = () => {};
 const client = config.sheetsEnabled ? makeSheetsClient({ serviceAccount: config.serviceAccount, sheetId: config.sheetId }) : null;
@@ -48,7 +55,7 @@ const server = app.listen(config.port, () => console.log(`Open http://localhost:
 async function shutdown(sig) {
   console.log(`${sig}: flushing pending changes to Google Sheets…`);
   server.close();
-  try { await sync.flush(8000); } catch (e) { console.error(e.message); }
+  try { await Promise.race([Promise.all([sync.flush(8000), evidence ? evidence.kick() : null]), new Promise((r) => setTimeout(r, 8500))]); } catch (e) { console.error(e.message); }
   sync.stop();
   store.close();
   process.exit(0);
