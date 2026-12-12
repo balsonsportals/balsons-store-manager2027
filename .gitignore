@@ -1,0 +1,8 @@
+node_modules/
+data/
+.env
+*.db
+*.db-wal
+*.db-shm
+service-account*.json
+*-key.json
